@@ -6,8 +6,10 @@
 
 #include "aquestalkwidget.hpp"
 
+#include "bin/abstractprojectitem.h"
 #include "bin/bin.h"
 #include "bin/model/subtitlemodel.hpp"
+#include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "kdenlivesettings.h"
@@ -35,6 +37,7 @@
 #include <QLineEdit>
 #include <QMediaPlayer>
 #include <QTextBlock>
+#include <QTimer>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -447,26 +450,17 @@ void AquesTalkWidget::sendNext()
             finishQueue(i18n("Preview done"));
             return;
         }
-        QString message = i18n("Done: %1 clip(s) added to the bin", m_done);
-        int placedPosition = -1;
-        if (m_placeCheck->isChecked() && !m_generatedBinIds.isEmpty()) {
-            placedPosition = placeOnTimeline();
-            if (placedPosition < 0) {
-                message += QStringLiteral(" / ") + i18n("Timeline placement failed (no timeline, no audio track, or track busy at playhead)");
+        if (!m_placeCheck->isChecked() && !m_subtitleCheck->isChecked()) {
+            QString message = i18n("Done: %1 clip(s) added to the bin", m_done);
+            if (m_failed > 0) {
+                message += i18n(" (%1 failed)", m_failed);
             }
+            finishQueue(message);
+            return;
         }
-        if (m_subtitleCheck->isChecked() && !m_generatedTexts.isEmpty()) {
-            const QString srtPath = writeSubtitles();
-            if (!srtPath.isEmpty() && placedPosition >= 0) {
-                if (!addSubtitlesToTrack(srtPath, placedPosition)) {
-                    message += QStringLiteral(" / ") + i18n("Subtitles saved as .srt file");
-                }
-            }
-        }
-        if (m_failed > 0) {
-            message += i18n(" (%1 failed)", m_failed);
-        }
-        finishQueue(message);
+        // Placing clips (or importing subtitles against placed clips) must
+        // wait until the bin analysis jobs finish — see beginDeferredPlacement.
+        beginDeferredPlacement();
         return;
     }
     const Line &line = m_queue.first();
@@ -555,6 +549,110 @@ void AquesTalkWidget::slotReplyFinished(QNetworkReply *reply)
     sendNext();
 }
 
+bool AquesTalkWidget::clipsReady(const QList<QString> &binIds) const
+{
+    auto model = pCore->projectItemModel();
+    if (!model) {
+        return false;
+    }
+    for (const QString &id : binIds) {
+        auto item = model->getItemByBinId(id);
+        if (!item || !item->statusReady()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AquesTalkWidget::beginDeferredPlacement()
+{
+    // The bin import returns before the clip analysis jobs (audio levels,
+    // producer probing) have run. Those jobs hold the ClipController
+    // QReadWriteLock, and TimelineModel::requestClipInsertion blocks on
+    // that same lock (ClipController::getFramePlaytime) — calling it
+    // synchronously from the network reply handler deadlocks the whole
+    // application, because the blocked GUI thread also starves the jobs.
+    // Poll readiness with the event loop running instead.
+    m_placePhase = 0;
+    m_placeAttempts = 0;
+    m_imageBinIds.clear();
+    m_status->setText(i18n("Waiting for clips to be ready..."));
+    if (!m_placeTimer) {
+        m_placeTimer = new QTimer(this);
+        connect(m_placeTimer, &QTimer::timeout, this, &AquesTalkWidget::tryPlaceStep);
+    }
+    m_placeTimer->start(250);
+    tryPlaceStep();
+}
+
+void AquesTalkWidget::tryPlaceStep()
+{
+    if (m_cancelled) {
+        m_placeTimer->stop();
+        finishQueue(i18n("Cancelled: %1 clip(s) generated", m_done));
+        return;
+    }
+    m_placeAttempts++;
+    if (m_placePhase == 0) {
+        if (!clipsReady(m_generatedBinIds)) {
+            if (m_placeAttempts > 120) { // ~30 s
+                m_placeTimer->stop();
+                finishWithPlacement(-1, i18n("Timeline placement skipped: clips were not ready in time"));
+            }
+            return;
+        }
+        // Import standing images now (they need the same readiness wait)
+        for (const QString &image : m_generatedImages) {
+            if (!image.isEmpty() && QFile::exists(image) && !m_imageBinIds.contains(image)) {
+                const QString id = pCore->activeBin()->slotAddClipToProject(QUrl::fromLocalFile(image));
+                if (!id.isEmpty()) {
+                    m_imageBinIds.insert(image, id);
+                }
+            }
+        }
+        m_placePhase = 1;
+        return;
+    }
+    // Phase 1: wait for the images, then place everything
+    if (!clipsReady(m_imageBinIds.values())) {
+        if (m_placeAttempts > 120) {
+            m_placeTimer->stop();
+            finishWithPlacement(-1, i18n("Timeline placement skipped: clips were not ready in time"));
+        }
+        return;
+    }
+    m_placeTimer->stop();
+    int placedPosition = -1;
+    QString note;
+    if (m_placeCheck->isChecked() && !m_generatedBinIds.isEmpty()) {
+        placedPosition = placeOnTimeline();
+        if (placedPosition < 0) {
+            note = i18n("Timeline placement failed (no timeline, no audio track, or track busy at playhead)");
+        }
+    }
+    finishWithPlacement(placedPosition, note);
+}
+
+void AquesTalkWidget::finishWithPlacement(int placedPosition, const QString &placementNote)
+{
+    QString message = i18n("Done: %1 clip(s) added to the bin", m_done);
+    if (!placementNote.isEmpty()) {
+        message += QStringLiteral(" / ") + placementNote;
+    }
+    if (m_subtitleCheck->isChecked() && !m_generatedTexts.isEmpty()) {
+        const QString srtPath = writeSubtitles();
+        if (!srtPath.isEmpty() && placedPosition >= 0) {
+            if (!addSubtitlesToTrack(srtPath, placedPosition)) {
+                message += QStringLiteral(" / ") + i18n("Subtitles saved as .srt file");
+            }
+        }
+    }
+    if (m_failed > 0) {
+        message += i18n(" (%1 failed)", m_failed);
+    }
+    finishQueue(message);
+}
+
 int AquesTalkWidget::placeOnTimeline()
 {
     TimelineWidget *timeline = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
@@ -595,20 +693,14 @@ void AquesTalkWidget::placeCharacterImages(TimelineWidget *timeline, int startPo
     }
     const int videoTrack = videoTracks.first();
     const double fps = pCore->getCurrentFps();
-    QMap<QString, QString> binIdByImage;
     int cursor = startPosition;
     for (int i = 0; i < m_generatedBinIds.size(); ++i) {
         const double seconds = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
         const int frames = qMax(1, int(seconds * fps + 0.5));
         const QString image = (i < m_generatedImages.size()) ? m_generatedImages.at(i) : QString();
         if (!image.isEmpty() && QFile::exists(image)) {
-            QString imageBinId = binIdByImage.value(image);
-            if (imageBinId.isEmpty()) {
-                imageBinId = pCore->activeBin()->slotAddClipToProject(QUrl::fromLocalFile(image));
-                if (!imageBinId.isEmpty()) {
-                    binIdByImage.insert(image, imageBinId);
-                }
-            }
+            // Images were imported and waited on in tryPlaceStep()
+            const QString imageBinId = m_imageBinIds.value(image);
             if (!imageBinId.isEmpty()) {
                 const QList<int> placed = timeline->controller()->insertClips(videoTrack, cursor, {imageBinId}, true, true);
                 if (!placed.isEmpty()) {
@@ -670,6 +762,9 @@ bool AquesTalkWidget::addSubtitlesToTrack(const QString &srtPath, int offsetFram
 
 void AquesTalkWidget::finishQueue(const QString &message)
 {
+    if (m_placeTimer) {
+        m_placeTimer->stop();
+    }
     m_running = false;
     m_queue.clear();
     m_currentReply = nullptr;

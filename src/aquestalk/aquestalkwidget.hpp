@@ -14,6 +14,7 @@
 class QAudioOutput;
 class TimelineWidget;
 
+class QTimer;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
@@ -82,6 +83,13 @@ private:
     void finishQueue(const QString &message);
     int placeOnTimeline();
     void placeCharacterImages(TimelineWidget *timeline, int startPosition);
+    // Timeline insertion must wait until the bin clips' analysis jobs have
+    // finished: inserting synchronously right after bin import deadlocks
+    // against the ClipController lock held by the analysis thread.
+    void beginDeferredPlacement();
+    void tryPlaceStep();
+    bool clipsReady(const QList<QString> &binIds) const;
+    void finishWithPlacement(int placedPosition, const QString &placementNote);
     QString writeSubtitles();
     bool addSubtitlesToTrack(const QString &srtPath, int offsetFrames);
     QString outputDirectory() const;
@@ -107,6 +115,11 @@ private:
     QNetworkReply *m_currentReply{nullptr};
     QMediaPlayer *m_player{nullptr};
     QAudioOutput *m_audioOutput{nullptr};
+    QTimer *m_placeTimer{nullptr};
+    int m_placeAttempts{0};
+    int m_placePhase{0};
+    QMap<QString, QString> m_imageBinIds;
+
     QList<Line> m_queue;
     QStringList m_generatedBinIds;
     QStringList m_generatedTexts;
