@@ -411,9 +411,15 @@ void AquesTalkWidget::startQueue(const QList<Line> &lines, bool previewOnly)
     m_done = 0;
     m_failed = 0;
     m_cancelled = false;
+    if (!previewOnly) {
+        // Auto-delete the previous batch (bin clips + files) so repeated
+        // generations don't pile up in the project
+        cleanupPreviousBatch();
+    }
     m_generatedBinIds.clear();
     m_generatedTexts.clear();
     m_generatedImages.clear();
+    m_generatedFiles.clear();
     m_generatedDurations.clear();
     // Batch stamp makes file names unique across runs (no overwriting)
     m_batchStamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
@@ -543,6 +549,7 @@ void AquesTalkWidget::slotReplyFinished(QNetworkReply *reply)
         m_generatedBinIds.append(binId);
         m_generatedTexts.append(line.displayText);
         m_generatedImages.append(line.imagePath);
+        m_generatedFiles.append(fileName);
         m_generatedDurations.append(wavDurationSeconds(wav));
     }
     m_progress->setValue(m_done + m_failed);
@@ -741,6 +748,7 @@ QString AquesTalkWidget::writeSubtitles()
     }
     file.write(srt.toUtf8());
     file.close();
+    m_lastSrtPath = path;
     return path;
 }
 
@@ -760,10 +768,53 @@ bool AquesTalkWidget::addSubtitlesToTrack(const QString &srtPath, int offsetFram
     return true;
 }
 
+void AquesTalkWidget::cleanupPreviousBatch()
+{
+    if (m_lastBatchBinIds.isEmpty() && m_lastBatchImageBinIds.isEmpty() && m_lastBatchFiles.isEmpty()) {
+        return;
+    }
+    // Remove the clips from the bin (this also removes their timeline
+    // instances, like a manual bin deletion). No confirmation: the user
+    // opted into automatic cleanup at generation start.
+    if (auto model = pCore->projectItemModel()) {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        bool any = false;
+        const QStringList ids = m_lastBatchBinIds + m_lastBatchImageBinIds;
+        for (const QString &id : ids) {
+            auto item = model->getItemByBinId(id);
+            if (item && model->requestBinClipDeletion(item, undo, redo)) {
+                any = true;
+            }
+        }
+        if (any) {
+            pCore->pushUndo(undo, redo, i18n("Delete AquesTalk clips"));
+        }
+    }
+    // Delete the generated files themselves (WAVs and the batch .srt).
+    // Standing-image files are the user's own assets: bin clips only.
+    for (const QString &file : m_lastBatchFiles) {
+        QFile::remove(file);
+    }
+    if (!m_lastSrtPath.isEmpty()) {
+        QFile::remove(m_lastSrtPath);
+        m_lastSrtPath.clear();
+    }
+    m_lastBatchBinIds.clear();
+    m_lastBatchFiles.clear();
+    m_lastBatchImageBinIds.clear();
+}
+
 void AquesTalkWidget::finishQueue(const QString &message)
 {
     if (m_placeTimer) {
         m_placeTimer->stop();
+    }
+    // Remember this batch so the next generation can clean it up
+    if (!m_previewOnly && !m_generatedBinIds.isEmpty()) {
+        m_lastBatchBinIds = m_generatedBinIds;
+        m_lastBatchFiles = m_generatedFiles;
+        m_lastBatchImageBinIds = m_imageBinIds.values();
     }
     m_running = false;
     m_queue.clear();

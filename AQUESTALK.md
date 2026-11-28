@@ -56,7 +56,12 @@ The AquesTalk dock adds no new dependencies beyond Kdenlive's own
    projects it falls back to the standard movies location) with
    batch-stamped unique names (`20261127_222530_001_f1.wav`, … — existing
    files are never overwritten) and added to the project bin.
-5. Options (both on by default):
+5. Starting a new generation automatically deletes the previous
+   batch: its bin clips (including any timeline instances and standing
+   images) are removed from the project and the generated WAV files
+   (plus the batch .srt) are deleted from disk. Standing-image source
+   files themselves are never deleted. Preview does not trigger this.
+6. Options (both on by default):
    - **Place on timeline**: inserts the generated clips, in order, on the
      first audio track at the playhead position.
    - **Add subtitles**: writes an SRT timed from the WAV durations and,

@@ -120,10 +120,19 @@ private:
     int m_placePhase{0};
     QMap<QString, QString> m_imageBinIds;
 
+    // Previous generation batch, auto-deleted (bin clips + WAV files)
+    // when the next generation starts
+    QStringList m_lastBatchBinIds;
+    QStringList m_lastBatchFiles;
+    QStringList m_lastBatchImageBinIds;
+    QString m_lastSrtPath;
+    void cleanupPreviousBatch();
+
     QList<Line> m_queue;
     QStringList m_generatedBinIds;
     QStringList m_generatedTexts;
     QStringList m_generatedImages;
+    QStringList m_generatedFiles;
     QList<double> m_generatedDurations;
     QString m_batchStamp;
     int m_total{0};
