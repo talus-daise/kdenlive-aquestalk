@@ -34,6 +34,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMediaPlayer>
+#include <QTextBlock>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -265,12 +266,15 @@ void AquesTalkWidget::slotEditPresets()
 
 QString AquesTalkWidget::outputDirectory() const
 {
+    // projectDataFolder() is the public API upstream itself uses for
+    // per-project asset subfolders (e.g. titles); folderForProjectFiles()
+    // is protected. It never returns empty: unsaved projects fall back to
+    // the standard movies location inside it.
     QString base;
     if (KdenliveDoc *doc = pCore->currentDoc()) {
-        base = doc->folderForProjectFiles();
+        base = doc->projectDataFolder();
     }
     if (base.isEmpty()) {
-        // Project not saved yet (or storage type has no folder): fall back to a temp folder
         base = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/kdenlive-aquestalk");
     }
     const QString dir = base + QStringLiteral("/aquestalk");

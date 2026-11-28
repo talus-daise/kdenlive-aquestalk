@@ -51,9 +51,11 @@ The AquesTalk dock adds no new dependencies beyond Kdenlive's own
    - **Generate Line** — only the line at the text cursor
    - **Preview Line** — generate the cursor line and play it, without
      adding anything to the project
-4. WAV files are saved to `<project folder>/aquestalk/` with batch-stamped
-   unique names (`20261127_222530_001_f1.wav`, … — existing files are never
-   overwritten) and added to the project bin.
+4. WAV files are saved to `<project data folder>/aquestalk/` (the folder
+   Kdenlive itself uses for per-project assets such as titles; for unsaved
+   projects it falls back to the standard movies location) with
+   batch-stamped unique names (`20261127_222530_001_f1.wav`, … — existing
+   files are never overwritten) and added to the project bin.
 5. Options (both on by default):
    - **Place on timeline**: inserts the generated clips, in order, on the
      first audio track at the playhead position.
