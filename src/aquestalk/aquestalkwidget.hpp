@@ -66,11 +66,18 @@ private:
         double speed{1.0};
         QString character;
         QString imagePath;
+        QString imageOpenPath;
     };
     struct Preset {
-        QString voice;
+        QString name;
+        QString voice{QStringLiteral("f1")};
         double speed{1.0};
-        QString image;
+        QString image;     // standing image, mouth closed / normal
+        QString imageOpen; // standing image, mouth open (lip-sync)
+        QString subtitleColor;  // "#RRGGBB", empty = default
+        QString outlineColor;   // "#RRGGBB", empty = default
+        int subtitleSize{0};    // 0 = default
+        bool subtitleBold{false};
     };
 
     void startQueue(const QList<Line> &lines, bool previewOnly);
@@ -91,11 +98,15 @@ private:
     bool clipsReady(const QList<QString> &binIds) const;
     void finishWithPlacement(int placedPosition, const QString &placementNote);
     QString writeSubtitles();
+    QString writeAssSubtitles(const QMap<QString, Preset> &presetsByName);
     bool addSubtitlesToTrack(const QString &srtPath, int offsetFrames);
     QString outputDirectory() const;
     QString uniqueFilePath(const QString &baseName, const QString &extension = QStringLiteral("wav")) const;
     static double wavDurationSeconds(const QByteArray &wav);
     static QString buildDisplayText(const QString &text);
+    // Lip-sync: per-window mouth-open flags from the WAV amplitude envelope
+    static QList<bool> wavMouthEnvelope(const QByteArray &wav, double windowSeconds);
+    static constexpr double kMouthWindowSeconds = 0.09;
 
     QLineEdit *m_serverEdit{nullptr};
     QComboBox *m_voiceCombo{nullptr};
@@ -132,6 +143,9 @@ private:
     QStringList m_generatedBinIds;
     QStringList m_generatedTexts;
     QStringList m_generatedImages;
+    QStringList m_generatedImagesOpen;
+    QStringList m_generatedCharacters;
+    QList<QList<bool>> m_generatedMouths;
     QStringList m_generatedFiles;
     QList<double> m_generatedDurations;
     QString m_batchStamp;

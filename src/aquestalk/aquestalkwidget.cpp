@@ -20,8 +20,11 @@
 
 #include <KLocalizedString>
 
+#include <functional>
+
 #include <QAudioOutput>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
@@ -29,13 +32,17 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMediaPlayer>
+#include <QSpinBox>
 #include <QTextBlock>
 #include <QTimer>
 #include <QNetworkAccessManager>
@@ -131,11 +138,34 @@ AquesTalkWidget::~AquesTalkWidget() = default;
 QMap<QString, AquesTalkWidget::Preset> AquesTalkWidget::presets() const
 {
     QMap<QString, Preset> result;
-    const QStringList lines = KdenliveSettings::aquestalk_presets().split(QLatin1Char('\n'));
+    const QString raw = KdenliveSettings::aquestalk_presets().trimmed();
+    if (raw.startsWith(QLatin1Char('['))) {
+        // Current format: JSON array written by the character editor GUI
+        const QJsonArray array = QJsonDocument::fromJson(raw.toUtf8()).array();
+        for (const QJsonValue &value : array) {
+            const QJsonObject obj = value.toObject();
+            Preset preset;
+            preset.name = obj.value(QStringLiteral("name")).toString().trimmed();
+            preset.voice = obj.value(QStringLiteral("voice")).toString(QStringLiteral("f1"));
+            preset.speed = obj.value(QStringLiteral("speed")).toDouble(1.0);
+            preset.image = obj.value(QStringLiteral("image")).toString();
+            preset.imageOpen = obj.value(QStringLiteral("imageOpen")).toString();
+            preset.subtitleColor = obj.value(QStringLiteral("subColor")).toString();
+            preset.outlineColor = obj.value(QStringLiteral("outlineColor")).toString();
+            preset.subtitleSize = obj.value(QStringLiteral("subSize")).toInt(0);
+            preset.subtitleBold = obj.value(QStringLiteral("subBold")).toBool(false);
+            if (preset.name.isEmpty() || !voiceIds().contains(preset.voice)) {
+                continue;
+            }
+            preset.speed = qBound(0.5, preset.speed, 3.0);
+            result.insert(preset.name, preset);
+        }
+        return result;
+    }
+    // Legacy format (pre-GUI): one preset per line, name:voice:speed:image
+    // — speed and image optional; the image path may itself contain ':'.
+    const QStringList lines = raw.split(QLatin1Char('\n'));
     for (const QString &line : lines) {
-        // Format: name:voice:speed:image — speed and image are optional.
-        // The image path may itself contain ':' (Windows paths), so only
-        // the first three fields are split off and the rest is the path.
         const QStringList parts = line.split(QLatin1Char(':'));
         if (parts.size() < 2) {
             continue;
@@ -146,6 +176,7 @@ QMap<QString, AquesTalkWidget::Preset> AquesTalkWidget::presets() const
             continue;
         }
         Preset preset;
+        preset.name = name;
         preset.voice = voice;
         preset.speed = m_speedSpin ? m_speedSpin->value() : 1.0;
         if (parts.size() >= 3 && !parts.at(2).trimmed().isEmpty()) {
@@ -200,6 +231,7 @@ AquesTalkWidget::Line AquesTalkWidget::parseLine(const QString &raw) const
             line.speed = preset.speed;
             line.character = name;
             line.imagePath = preset.image;
+            line.imageOpenPath = preset.imageOpen;
             text = presetMatch.captured(2).trimmed();
         }
     }
@@ -248,23 +280,222 @@ QString AquesTalkWidget::currentLineText() const
 
 void AquesTalkWidget::slotEditPresets()
 {
+    // Character editor: list on the left, per-character form on the right.
+    // Characters are stored as JSON in the aquestalk_presets setting.
+    QList<Preset> chars = presets().values();
+
     QDialog dialog(this);
     dialog.setWindowTitle(i18n("Characters / Dictionary"));
+    dialog.resize(640, 520);
     auto *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel(i18n("Characters (name:voice:speed:image)"), &dialog));
-    auto *presetsEdit = new QPlainTextEdit(KdenliveSettings::aquestalk_presets(), &dialog);
-    layout->addWidget(presetsEdit);
+
+    auto *splitLayout = new QHBoxLayout();
+    layout->addLayout(splitLayout);
+    auto *listBox = new QVBoxLayout();
+    auto *charList = new QListWidget(&dialog);
+    listBox->addWidget(charList);
+    auto *listButtons = new QHBoxLayout();
+    auto *addButton = new QPushButton(i18n("Add"), &dialog);
+    auto *deleteButton = new QPushButton(i18n("Delete"), &dialog);
+    listButtons->addWidget(addButton);
+    listButtons->addWidget(deleteButton);
+    listBox->addLayout(listButtons);
+    splitLayout->addLayout(listBox, 1);
+
+    auto *form = new QFormLayout();
+    auto *nameEdit = new QLineEdit(&dialog);
+    auto *voiceCombo = new QComboBox(&dialog);
+    voiceCombo->addItems(voiceIds());
+    auto *speedSpin = new QDoubleSpinBox(&dialog);
+    speedSpin->setRange(0.5, 3.0);
+    speedSpin->setSingleStep(0.05);
+    speedSpin->setDecimals(2);
+    auto *imageEdit = new QLineEdit(&dialog);
+    auto *imageBrowse = new QPushButton(i18n("Browse..."), &dialog);
+    auto *imageRow = new QHBoxLayout();
+    imageRow->addWidget(imageEdit);
+    imageRow->addWidget(imageBrowse);
+    auto *imageOpenEdit = new QLineEdit(&dialog);
+    auto *imageOpenBrowse = new QPushButton(i18n("Browse..."), &dialog);
+    auto *imageOpenRow = new QHBoxLayout();
+    imageOpenRow->addWidget(imageOpenEdit);
+    imageOpenRow->addWidget(imageOpenBrowse);
+    auto *subColorButton = new QPushButton(&dialog);
+    auto *subColorClear = new QPushButton(i18n("Default"), &dialog);
+    auto *subColorRow = new QHBoxLayout();
+    subColorRow->addWidget(subColorButton);
+    subColorRow->addWidget(subColorClear);
+    auto *outlineColorButton = new QPushButton(&dialog);
+    auto *outlineColorClear = new QPushButton(i18n("Default"), &dialog);
+    auto *outlineColorRow = new QHBoxLayout();
+    outlineColorRow->addWidget(outlineColorButton);
+    outlineColorRow->addWidget(outlineColorClear);
+    auto *subSizeSpin = new QSpinBox(&dialog);
+    subSizeSpin->setRange(0, 120);
+    subSizeSpin->setSpecialValueText(i18n("Default"));
+    auto *subBoldCheck = new QCheckBox(i18n("Bold subtitles"), &dialog);
+    form->addRow(i18n("Name"), nameEdit);
+    form->addRow(i18n("Voice"), voiceCombo);
+    form->addRow(i18n("Speed"), speedSpin);
+    form->addRow(i18n("Image (mouth closed)"), imageRow);
+    form->addRow(i18n("Image (mouth open)"), imageOpenRow);
+    form->addRow(i18n("Subtitle color"), subColorRow);
+    form->addRow(i18n("Outline color"), outlineColorRow);
+    form->addRow(i18n("Subtitle size"), subSizeSpin);
+    form->addRow(QString(), subBoldCheck);
+    splitLayout->addLayout(form, 2);
+
     layout->addWidget(new QLabel(i18n("Dictionary (before=after)"), &dialog));
     auto *dictEdit = new QPlainTextEdit(KdenliveSettings::aquestalk_dictionary(), &dialog);
+    dictEdit->setMaximumHeight(90);
     layout->addWidget(dictEdit);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() == QDialog::Accepted) {
-        KdenliveSettings::setAquestalk_presets(presetsEdit->toPlainText());
-        KdenliveSettings::setAquestalk_dictionary(dictEdit->toPlainText());
+
+    int current = -1;
+    QString formSubColor;
+    QString formOutlineColor;
+    auto paintColorButton = [](QPushButton *button, const QString &color) {
+        button->setText(color.isEmpty() ? i18n("Default") : color);
+        button->setStyleSheet(color.isEmpty() ? QString() : QStringLiteral("background-color: %1;").arg(color));
+    };
+    std::function<void()> saveForm = [&]() {
+        if (current < 0 || current >= chars.size()) {
+            return;
+        }
+        Preset &p = chars[current];
+        p.name = nameEdit->text().trimmed();
+        p.voice = voiceCombo->currentText();
+        p.speed = speedSpin->value();
+        p.image = imageEdit->text().trimmed();
+        p.imageOpen = imageOpenEdit->text().trimmed();
+        p.subtitleColor = formSubColor;
+        p.outlineColor = formOutlineColor;
+        p.subtitleSize = subSizeSpin->value();
+        p.subtitleBold = subBoldCheck->isChecked();
+        if (charList->item(current)) {
+            charList->item(current)->setText(p.name.isEmpty() ? i18n("(no name)") : p.name);
+        }
+    };
+    std::function<void(int)> loadForm = [&](int index) {
+        current = index;
+        const bool has = index >= 0 && index < chars.size();
+        nameEdit->setEnabled(has);
+        voiceCombo->setEnabled(has);
+        speedSpin->setEnabled(has);
+        imageEdit->setEnabled(has);
+        imageOpenEdit->setEnabled(has);
+        subSizeSpin->setEnabled(has);
+        subBoldCheck->setEnabled(has);
+        deleteButton->setEnabled(has);
+        if (!has) {
+            return;
+        }
+        const Preset &p = chars.at(index);
+        nameEdit->setText(p.name);
+        voiceCombo->setCurrentText(p.voice);
+        speedSpin->setValue(p.speed);
+        imageEdit->setText(p.image);
+        imageOpenEdit->setText(p.imageOpen);
+        formSubColor = p.subtitleColor;
+        formOutlineColor = p.outlineColor;
+        paintColorButton(subColorButton, formSubColor);
+        paintColorButton(outlineColorButton, formOutlineColor);
+        subSizeSpin->setValue(p.subtitleSize);
+        subBoldCheck->setChecked(p.subtitleBold);
+    };
+    for (const Preset &p : chars) {
+        charList->addItem(p.name.isEmpty() ? i18n("(no name)") : p.name);
     }
+    connect(charList, &QListWidget::currentRowChanged, &dialog, [&](int row) {
+        saveForm();
+        loadForm(row);
+    });
+    connect(addButton, &QPushButton::clicked, &dialog, [&]() {
+        saveForm();
+        Preset p;
+        p.voice = m_voiceCombo->currentText();
+        p.speed = m_speedSpin->value();
+        chars.append(p);
+        charList->addItem(i18n("(no name)"));
+        charList->setCurrentRow(chars.size() - 1);
+    });
+    connect(deleteButton, &QPushButton::clicked, &dialog, [&]() {
+        const int row = charList->currentRow();
+        if (row < 0 || row >= chars.size()) {
+            return;
+        }
+        current = -1; // prevent saveForm from writing into the removed slot
+        chars.removeAt(row);
+        delete charList->takeItem(row);
+        loadForm(charList->currentRow());
+    });
+    connect(imageBrowse, &QPushButton::clicked, &dialog, [&]() {
+        const QString file = QFileDialog::getOpenFileName(&dialog, i18n("Standing image (mouth closed)"), imageEdit->text(), i18n("Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+        if (!file.isEmpty()) {
+            imageEdit->setText(file);
+        }
+    });
+    connect(imageOpenBrowse, &QPushButton::clicked, &dialog, [&]() {
+        const QString file = QFileDialog::getOpenFileName(&dialog, i18n("Standing image (mouth open)"), imageOpenEdit->text(), i18n("Images (*.png *.jpg *.jpeg *.webp *.bmp)"));
+        if (!file.isEmpty()) {
+            imageOpenEdit->setText(file);
+        }
+    });
+    connect(subColorButton, &QPushButton::clicked, &dialog, [&]() {
+        const QColor color = QColorDialog::getColor(formSubColor.isEmpty() ? QColor(Qt::white) : QColor(formSubColor), &dialog, i18n("Subtitle color"));
+        if (color.isValid()) {
+            formSubColor = color.name();
+            paintColorButton(subColorButton, formSubColor);
+        }
+    });
+    connect(outlineColorButton, &QPushButton::clicked, &dialog, [&]() {
+        const QColor color = QColorDialog::getColor(formOutlineColor.isEmpty() ? QColor(Qt::black) : QColor(formOutlineColor), &dialog, i18n("Outline color"));
+        if (color.isValid()) {
+            formOutlineColor = color.name();
+            paintColorButton(outlineColorButton, formOutlineColor);
+        }
+    });
+    connect(subColorClear, &QPushButton::clicked, &dialog, [&]() {
+        formSubColor.clear();
+        paintColorButton(subColorButton, formSubColor);
+    });
+    connect(outlineColorClear, &QPushButton::clicked, &dialog, [&]() {
+        formOutlineColor.clear();
+        paintColorButton(outlineColorButton, formOutlineColor);
+    });
+    if (!chars.isEmpty()) {
+        charList->setCurrentRow(0);
+    } else {
+        loadForm(-1);
+    }
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    saveForm();
+    QJsonArray array;
+    for (const Preset &p : chars) {
+        if (p.name.isEmpty()) {
+            continue;
+        }
+        QJsonObject obj;
+        obj.insert(QStringLiteral("name"), p.name);
+        obj.insert(QStringLiteral("voice"), p.voice);
+        obj.insert(QStringLiteral("speed"), p.speed);
+        obj.insert(QStringLiteral("image"), p.image);
+        obj.insert(QStringLiteral("imageOpen"), p.imageOpen);
+        obj.insert(QStringLiteral("subColor"), p.subtitleColor);
+        obj.insert(QStringLiteral("outlineColor"), p.outlineColor);
+        obj.insert(QStringLiteral("subSize"), p.subtitleSize);
+        obj.insert(QStringLiteral("subBold"), p.subtitleBold);
+        array.append(obj);
+    }
+    KdenliveSettings::setAquestalk_presets(QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+    KdenliveSettings::setAquestalk_dictionary(dictEdit->toPlainText());
 }
 
 QString AquesTalkWidget::outputDirectory() const
@@ -339,6 +570,82 @@ QString AquesTalkWidget::buildDisplayText(const QString &text)
     static const QRegularExpression devoicingRe(QStringLiteral("_(?=[\\x{30A0}-\\x{30FF}])"));
     display.replace(devoicingRe, QString());
     return display;
+}
+
+QList<bool> AquesTalkWidget::wavMouthEnvelope(const QByteArray &wav, double windowSeconds)
+{
+    // Parse fmt/data chunks; peak amplitude per window; open when the peak
+    // exceeds 25% of the loudest window. Isolated single-window flips are
+    // smoothed out so the mouth does not flicker.
+    QList<bool> result;
+    if (wav.size() < 44 || !wav.startsWith("RIFF")) {
+        return result;
+    }
+    auto u16le = [&wav](int offset) -> quint16 { return quint16(quint8(wav[offset])) | (quint16(quint8(wav[offset + 1])) << 8); };
+    auto u32le = [&wav](int offset) -> quint32 {
+        return quint32(quint8(wav[offset])) | (quint32(quint8(wav[offset + 1])) << 8) | (quint32(quint8(wav[offset + 2])) << 16) |
+               (quint32(quint8(wav[offset + 3])) << 24);
+    };
+    int channels = 1;
+    int sampleRate = 0;
+    int bitsPerSample = 0;
+    int dataOffset = -1;
+    quint32 dataSize = 0;
+    int offset = 12;
+    while (offset + 8 <= wav.size()) {
+        const quint32 chunkSize = u32le(offset + 4);
+        const QByteArray chunkId = wav.mid(offset, 4);
+        if (chunkId == "fmt " && chunkSize >= 16) {
+            channels = qMax(1, int(u16le(offset + 10)));
+            sampleRate = int(u32le(offset + 12));
+            bitsPerSample = int(u16le(offset + 22));
+        } else if (chunkId == "data") {
+            dataOffset = offset + 8;
+            dataSize = chunkSize;
+            break;
+        }
+        offset += 8 + int(chunkSize) + (chunkSize % 2);
+    }
+    if (dataOffset < 0 || sampleRate <= 0 || bitsPerSample != 16) {
+        return result;
+    }
+    const int bytesPerFrame = 2 * channels;
+    const int totalFrames = int(dataSize) / bytesPerFrame;
+    const int windowFrames = qMax(1, int(windowSeconds * sampleRate + 0.5));
+    QList<double> peaks;
+    for (int start = 0; start < totalFrames; start += windowFrames) {
+        const int end = qMin(totalFrames, start + windowFrames);
+        int peak = 0;
+        for (int f = start; f < end; ++f) {
+            for (int c = 0; c < channels; ++c) {
+                const int pos = dataOffset + (f * channels + c) * 2;
+                if (pos + 1 >= wav.size()) {
+                    break;
+                }
+                const int sample = qAbs(int(qint16(u16le(pos))));
+                peak = qMax(peak, sample);
+            }
+        }
+        peaks.append(double(peak) / 32768.0);
+    }
+    double maxPeak = 0.0;
+    for (double p : peaks) {
+        maxPeak = qMax(maxPeak, p);
+    }
+    if (maxPeak < 0.02) {
+        return QList<bool>(peaks.size(), false);
+    }
+    const double threshold = maxPeak * 0.25;
+    for (double p : peaks) {
+        result.append(p > threshold);
+    }
+    // Smooth: a lone window that differs from both neighbours joins them
+    for (int i = 1; i + 1 < result.size(); ++i) {
+        if (result.at(i) != result.at(i - 1) && result.at(i) != result.at(i + 1)) {
+            result[i] = result.at(i - 1);
+        }
+    }
+    return result;
 }
 
 double AquesTalkWidget::wavDurationSeconds(const QByteArray &wav)
@@ -419,6 +726,9 @@ void AquesTalkWidget::startQueue(const QList<Line> &lines, bool previewOnly)
     m_generatedBinIds.clear();
     m_generatedTexts.clear();
     m_generatedImages.clear();
+    m_generatedImagesOpen.clear();
+    m_generatedCharacters.clear();
+    m_generatedMouths.clear();
     m_generatedFiles.clear();
     m_generatedDurations.clear();
     // Batch stamp makes file names unique across runs (no overwriting)
@@ -549,6 +859,9 @@ void AquesTalkWidget::slotReplyFinished(QNetworkReply *reply)
         m_generatedBinIds.append(binId);
         m_generatedTexts.append(line.displayText);
         m_generatedImages.append(line.imagePath);
+        m_generatedImagesOpen.append(line.imageOpenPath);
+        m_generatedCharacters.append(line.character);
+        m_generatedMouths.append(wavMouthEnvelope(wav, kMouthWindowSeconds));
         m_generatedFiles.append(fileName);
         m_generatedDurations.append(wavDurationSeconds(wav));
     }
@@ -609,7 +922,8 @@ void AquesTalkWidget::tryPlaceStep()
             return;
         }
         // Import standing images now (they need the same readiness wait)
-        for (const QString &image : m_generatedImages) {
+        const QStringList allImages = m_generatedImages + m_generatedImagesOpen;
+        for (const QString &image : allImages) {
             if (!image.isEmpty() && QFile::exists(image) && !m_imageBinIds.contains(image)) {
                 const QString id = pCore->activeBin()->slotAddClipToProject(QUrl::fromLocalFile(image));
                 if (!id.isEmpty()) {
@@ -683,7 +997,9 @@ void AquesTalkWidget::placeCharacterImages(TimelineWidget *timeline, int startPo
 {
     // Standing images (tachie): for each line whose character preset has an
     // image, put the image on the first video track for exactly the span of
-    // that line's audio. Per-line segments; no mouth/blink animation yet.
+    // that line's audio. If the character also has a mouth-open image, the
+    // span is split into lip-sync segments driven by the WAV envelope.
+    // No blink animation.
     bool anyImage = false;
     for (const QString &image : m_generatedImages) {
         if (!image.isEmpty()) {
@@ -700,28 +1016,139 @@ void AquesTalkWidget::placeCharacterImages(TimelineWidget *timeline, int startPo
     }
     const int videoTrack = videoTracks.first();
     const double fps = pCore->getCurrentFps();
+    auto placeSegment = [&](int at, int length, const QString &binId) {
+        if (length <= 0 || binId.isEmpty()) {
+            return;
+        }
+        const QList<int> placed = timeline->controller()->insertClips(videoTrack, at, {binId}, true, true);
+        if (!placed.isEmpty()) {
+            // Stretch/shrink the image clip to the segment length
+            timeline->model()->requestItemResize(placed.first(), length, true, true);
+        }
+    };
     int cursor = startPosition;
     for (int i = 0; i < m_generatedBinIds.size(); ++i) {
         const double seconds = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
         const int frames = qMax(1, int(seconds * fps + 0.5));
         const QString image = (i < m_generatedImages.size()) ? m_generatedImages.at(i) : QString();
-        if (!image.isEmpty() && QFile::exists(image)) {
-            // Images were imported and waited on in tryPlaceStep()
-            const QString imageBinId = m_imageBinIds.value(image);
-            if (!imageBinId.isEmpty()) {
-                const QList<int> placed = timeline->controller()->insertClips(videoTrack, cursor, {imageBinId}, true, true);
-                if (!placed.isEmpty()) {
-                    // Stretch/shrink the image clip to the audio length
-                    timeline->model()->requestItemResize(placed.first(), frames, true, true);
+        const QString imageOpen = (i < m_generatedImagesOpen.size()) ? m_generatedImagesOpen.at(i) : QString();
+        // Images were imported and waited on in tryPlaceStep()
+        const QString closedId = m_imageBinIds.value(image);
+        const QString openId = m_imageBinIds.value(imageOpen);
+        const QList<bool> mouth = (i < m_generatedMouths.size()) ? m_generatedMouths.at(i) : QList<bool>();
+        if (!closedId.isEmpty() && !openId.isEmpty() && !mouth.isEmpty()) {
+            // Lip-sync: alternate closed/open images following the WAV
+            // amplitude envelope, grouped into runs of equal state
+            const double windowFrames = kMouthWindowSeconds * fps;
+            int segmentStart = cursor;
+            int runStart = 0;
+            for (int w = 1; w <= mouth.size(); ++w) {
+                if (w == mouth.size() || mouth.at(w) != mouth.at(runStart)) {
+                    const int segmentEnd = (w == mouth.size()) ? (cursor + frames) : (cursor + int((w * windowFrames) + 0.5));
+                    placeSegment(segmentStart, segmentEnd - segmentStart, mouth.at(runStart) ? openId : closedId);
+                    segmentStart = segmentEnd;
+                    runStart = w;
                 }
             }
+        } else if (!closedId.isEmpty()) {
+            placeSegment(cursor, frames, closedId);
+        } else if (!openId.isEmpty()) {
+            placeSegment(cursor, frames, openId);
         }
         cursor += frames;
     }
 }
 
+QString AquesTalkWidget::writeAssSubtitles(const QMap<QString, Preset> &presetsByName)
+{
+    // ASS with one style per styled character, in the exact field layout
+    // Kdenlive's own subtitle export writes (and its importer reads).
+    auto assColor = [](const QString &hex, const QString &fallback) {
+        const QColor color(hex.isEmpty() ? fallback : hex);
+        auto byte = [](int v) { return QStringLiteral("%1").arg(v, 2, 16, QLatin1Char('0')).toUpper(); };
+        return QStringLiteral("&H00") + byte(color.blue()) + byte(color.green()) + byte(color.red());
+    };
+    auto assTime = [](double seconds) {
+        const int totalCs = int(seconds * 100.0);
+        const int cs = totalCs % 100;
+        const int s = (totalCs / 100) % 60;
+        const int m = (totalCs / 6000) % 60;
+        const int h = totalCs / 360000;
+        return QStringLiteral("%1:%2:%3.%4").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(s, 2, 10, QLatin1Char('0')).arg(cs, 2, 10, QLatin1Char('0'));
+    };
+    auto styleLine = [&](const QString &name, const Preset *preset) {
+        const int size = (preset && preset->subtitleSize > 0) ? preset->subtitleSize : 48;
+        const QString primary = assColor(preset ? preset->subtitleColor : QString(), QStringLiteral("#FFFFFF"));
+        const QString outline = assColor(preset ? preset->outlineColor : QString(), QStringLiteral("#000000"));
+        const int bold = (preset && preset->subtitleBold) ? -1 : 0;
+        return QStringLiteral("Style: %1,Sans Serif,%2,%3,&H000000FF,%4,&H00000000,%5,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1")
+            .arg(name)
+            .arg(size)
+            .arg(primary, outline)
+            .arg(bold);
+    };
+
+    QMap<QString, QString> styleByCharacter;
+    QStringList styleLines;
+    styleLines.append(styleLine(QStringLiteral("Default"), nullptr));
+    int styleIndex = 0;
+    for (const QString &character : m_generatedCharacters) {
+        if (character.isEmpty() || styleByCharacter.contains(character) || !presetsByName.contains(character)) {
+            continue;
+        }
+        const Preset &preset = presetsByName[character];
+        if (preset.subtitleColor.isEmpty() && preset.outlineColor.isEmpty() && preset.subtitleSize <= 0 && !preset.subtitleBold) {
+            continue;
+        }
+        const QString styleName = QStringLiteral("ch%1").arg(styleIndex++);
+        styleByCharacter.insert(character, styleName);
+        styleLines.append(styleLine(styleName, &preset));
+    }
+
+    QString ass;
+    ass += QStringLiteral("[Script Info]\nTitle: AquesTalk subtitles\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n");
+    ass += QStringLiteral("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+                          "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, "
+                          "Encoding\n");
+    for (const QString &line : styleLines) {
+        ass += line + QLatin1Char('\n');
+    }
+    ass += QStringLiteral("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+    double cursor = 0.0;
+    for (int i = 0; i < m_generatedTexts.size(); ++i) {
+        const double duration = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
+        const QString character = (i < m_generatedCharacters.size()) ? m_generatedCharacters.at(i) : QString();
+        const QString style = styleByCharacter.value(character, QStringLiteral("Default"));
+        QString text = m_generatedTexts.at(i);
+        text.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
+        ass += QStringLiteral("Dialogue: 0,%1,%2,%3,,0,0,0,,%4\n").arg(assTime(cursor), assTime(cursor + duration), style, text);
+        cursor += duration;
+    }
+    const QString path = uniqueFilePath(m_batchStamp + QStringLiteral("_subtitles"), QStringLiteral("ass"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return QString();
+    }
+    file.write(ass.toUtf8());
+    file.close();
+    m_lastSrtPath = path;
+    return path;
+}
+
 QString AquesTalkWidget::writeSubtitles()
 {
+    // If any generated line's character has subtitle styling, write ASS
+    // (per-character styles); otherwise keep the plain SRT path.
+    const QMap<QString, Preset> allPresets = presets();
+    for (const QString &character : m_generatedCharacters) {
+        if (!allPresets.contains(character)) {
+            continue;
+        }
+        const Preset &preset = allPresets[character];
+        if (!preset.subtitleColor.isEmpty() || !preset.outlineColor.isEmpty() || preset.subtitleSize > 0 || preset.subtitleBold) {
+            return writeAssSubtitles(allPresets);
+        }
+    }
     auto formatTime = [](double seconds) {
         const int totalMs = int(seconds * 1000.0);
         const int ms = totalMs % 1000;

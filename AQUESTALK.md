@@ -78,11 +78,20 @@ The AquesTalk dock adds no new dependencies beyond Kdenlive's own
 
 ## Characters / Dictionary dialog
 
-- Characters: one preset per line, `name:voice:speed:image`
-  (speed and image optional), e.g. `reimu:f1:1.0:/home/user/reimu.png`
-- Dictionary: reading corrections, one per line, `before=after`,
-  e.g. `明日=あす`. Applied to the spoken text only — subtitles keep the
-  original text.
+Characters are edited in a GUI (list + form) and stored as JSON in the
+settings (the old `name:voice:speed:image` line format is still read
+for migration). Per character:
+
+- Name, voice, speed
+- Standing image with mouth closed, and one with mouth open
+  (both optional; the second one enables lip-sync)
+- Subtitle color, outline color, subtitle size, bold — when any of
+  these is set, subtitles are written as ASS with a per-character
+  style instead of plain SRT
+
+Dictionary: reading corrections, one per line, `before=after`,
+e.g. `明日=あす`. Applied to the spoken text only — subtitles keep
+the original text.
 
 ## Phonetic notation (accents and symbols)
 
@@ -104,13 +113,19 @@ The subtitle/display text is derived with these rules:
 (Note: whether the notation survives depends on aquestalk-server's
 text conversion — please verify with the actual server.)
 
-## Standing images (tachie)
+## Standing images (tachie) and lip-sync
 
 If a character preset has an image, timeline placement also puts that
 image on the first video track, one segment per line, resized to the
-exact length of the line's audio. No mouth/blink animation yet, and
-segment boundaries use durations rounded to frames, so a sub-frame
-drift against the audio is possible.
+exact length of the line's audio.
+
+If a mouth-open image is also set, the line's span is split into
+lip-sync segments: the generated WAV's amplitude envelope is analysed
+in 90 ms windows (open when a window's peak exceeds 25% of the loudest
+window, single-window flips smoothed out) and the closed/open images
+alternate accordingly. No blink animation. Segment boundaries use
+durations rounded to frames, so a sub-frame drift against the audio
+is possible.
 
 Settings (server URL, voice, speed, presets, dictionary) persist via
 KdenliveSettings (group `aquestalk` in `kdenlivesettings.kcfg`).
@@ -130,7 +145,7 @@ KdenliveSettings (group `aquestalk` in `kdenlivesettings.kcfg`).
 
 ## Not yet done
 
-- Mouth (lip-sync) and blink animation for standing images.
+- Blink animation for standing images.
 - A GUI accent editor — accent is written as text notation instead
   (see above).
 - Build verification on a machine with the full KDE development stack
