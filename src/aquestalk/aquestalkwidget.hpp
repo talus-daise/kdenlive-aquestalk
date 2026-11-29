@@ -67,6 +67,11 @@ private:
         QString character;
         QString imagePath;
         QString imageOpenPath;
+        // Silence inserted after this line on the timeline, derived from
+        // trailing punctuation (、 = 0.3s, 。 = 0.6s): a pause at the very
+        // end of an utterance is inaudible in the WAV itself, so it is
+        // realised as a gap between the placed clips instead.
+        double gapAfter{0.0};
     };
     struct Preset {
         QString name;
@@ -155,6 +160,7 @@ private:
     QStringList m_generatedImagesOpen;
     QStringList m_generatedCharacters;
     QList<QList<bool>> m_generatedMouths;
+    QList<double> m_generatedGaps;
     QStringList m_generatedFiles;
     QList<double> m_generatedDurations;
     QString m_batchStamp;

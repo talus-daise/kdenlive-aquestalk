@@ -252,6 +252,11 @@ AquesTalkWidget::Line AquesTalkWidget::parseLine(const QString &raw) const
     // The spoken text keeps the full AquesTalk phonetic notation;
     // the subtitle/display text is derived from it (see buildDisplayText).
     line.displayText = buildDisplayText(text);
+    if (line.displayText.endsWith(QStringLiteral("。"))) {
+        line.gapAfter = 0.6;
+    } else if (line.displayText.endsWith(QStringLiteral("、"))) {
+        line.gapAfter = 0.3;
+    }
     // Reading-correction dictionary applies to the spoken text only
     QString spoken = text;
     const auto dict = dictionary();
@@ -761,6 +766,7 @@ void AquesTalkWidget::startQueue(const QList<Line> &lines, bool previewOnly)
     m_generatedImagesOpen.clear();
     m_generatedCharacters.clear();
     m_generatedMouths.clear();
+    m_generatedGaps.clear();
     m_generatedFiles.clear();
     m_generatedDurations.clear();
     // Batch stamp makes file names unique across runs (no overwriting)
@@ -902,6 +908,7 @@ void AquesTalkWidget::slotReplyFinished(QNetworkReply *reply)
         m_generatedImagesOpen.append(line.imageOpenPath);
         m_generatedCharacters.append(line.character);
         m_generatedMouths.append(wavMouthEnvelope(wav, kMouthWindowSeconds));
+        m_generatedGaps.append(line.gapAfter);
         m_generatedFiles.append(fileName);
         m_generatedDurations.append(wavDurationSeconds(wav));
     }
@@ -1025,8 +1032,21 @@ int AquesTalkWidget::placeOnTimeline()
         return -1;
     }
     const int position = pCore->getMonitorPosition();
-    const QList<int> inserted = timeline->controller()->insertClips(audioTracks.first(), position, m_generatedBinIds, true, true);
-    if (inserted.isEmpty()) {
+    // Insert one clip at a time so trailing-punctuation gaps can be
+    // left between the lines.
+    const double fps = pCore->getCurrentFps();
+    int cursor = position;
+    bool any = false;
+    for (int i = 0; i < m_generatedBinIds.size(); ++i) {
+        const QList<int> inserted = timeline->controller()->insertClips(audioTracks.first(), cursor, {m_generatedBinIds.at(i)}, true, true);
+        if (!inserted.isEmpty()) {
+            any = true;
+        }
+        const double seconds = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
+        const double gap = (i < m_generatedGaps.size()) ? m_generatedGaps.at(i) : 0.0;
+        cursor += qMax(1, int(seconds * fps + 0.5)) + int(gap * fps + 0.5);
+    }
+    if (!any) {
         return -1;
     }
     placeCharacterImages(timeline, position);
@@ -1070,6 +1090,9 @@ void AquesTalkWidget::placeCharacterImages(TimelineWidget *timeline, int startPo
     for (int i = 0; i < m_generatedBinIds.size(); ++i) {
         const double seconds = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
         const int frames = qMax(1, int(seconds * fps + 0.5));
+        // The standing image stays up during the inter-line gap
+        const double gap = (i < m_generatedGaps.size()) ? m_generatedGaps.at(i) : 0.0;
+        const int span = frames + int(gap * fps + 0.5);
         const QString image = (i < m_generatedImages.size()) ? m_generatedImages.at(i) : QString();
         const QString imageOpen = (i < m_generatedImagesOpen.size()) ? m_generatedImagesOpen.at(i) : QString();
         // Images were imported and waited on in tryPlaceStep()
@@ -1084,18 +1107,18 @@ void AquesTalkWidget::placeCharacterImages(TimelineWidget *timeline, int startPo
             int runStart = 0;
             for (int w = 1; w <= mouth.size(); ++w) {
                 if (w == mouth.size() || mouth.at(w) != mouth.at(runStart)) {
-                    const int segmentEnd = (w == mouth.size()) ? (cursor + frames) : (cursor + int((w * windowFrames) + 0.5));
+                    const int segmentEnd = (w == mouth.size()) ? (cursor + span) : (cursor + int((w * windowFrames) + 0.5));
                     placeSegment(segmentStart, segmentEnd - segmentStart, mouth.at(runStart) ? openId : closedId);
                     segmentStart = segmentEnd;
                     runStart = w;
                 }
             }
         } else if (!closedId.isEmpty()) {
-            placeSegment(cursor, frames, closedId);
+            placeSegment(cursor, span, closedId);
         } else if (!openId.isEmpty()) {
-            placeSegment(cursor, frames, openId);
+            placeSegment(cursor, span, openId);
         }
-        cursor += frames;
+        cursor += span;
     }
 }
 
@@ -1162,7 +1185,7 @@ QString AquesTalkWidget::writeAssSubtitles(const QMap<QString, Preset> &presetsB
         QString text = m_generatedTexts.at(i);
         text.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
         ass += QStringLiteral("Dialogue: 0,%1,%2,%3,,0,0,0,,%4\n").arg(assTime(cursor), assTime(cursor + duration), style, text);
-        cursor += duration;
+        cursor += duration + ((i < m_generatedGaps.size()) ? m_generatedGaps.at(i) : 0.0);
     }
     const QString path = uniqueFilePath(m_batchStamp + QStringLiteral("_subtitles"), QStringLiteral("ass"));
     QFile file(path);
@@ -1206,7 +1229,7 @@ QString AquesTalkWidget::writeSubtitles()
     for (int i = 0; i < m_generatedTexts.size(); ++i) {
         const double duration = (i < m_generatedDurations.size() && m_generatedDurations.at(i) > 0.0) ? m_generatedDurations.at(i) : 1.0;
         srt += QStringLiteral("%1\n%2 --> %3\n%4\n\n").arg(i + 1).arg(formatTime(cursor), formatTime(cursor + duration), m_generatedTexts.at(i));
-        cursor += duration;
+        cursor += duration + ((i < m_generatedGaps.size()) ? m_generatedGaps.at(i) : 0.0);
     }
     const QString path = uniqueFilePath(m_batchStamp + QStringLiteral("_subtitles"), QStringLiteral("srt"));
     QFile file(path);
@@ -1238,8 +1261,10 @@ bool AquesTalkWidget::addSubtitlesToTrack(const QString &srtPath, int offsetFram
     m_generatedSubtitleIds.clear();
     const double fps = pCore->getCurrentFps();
     int totalFrames = 0;
-    for (double duration : m_generatedDurations) {
-        totalFrames += qMax(1, int((duration > 0.0 ? duration : 1.0) * fps + 0.5));
+    for (int i = 0; i < m_generatedDurations.size(); ++i) {
+        const double duration = m_generatedDurations.at(i);
+        const double gap = (i < m_generatedGaps.size()) ? m_generatedGaps.at(i) : 0.0;
+        totalFrames += qMax(1, int((duration > 0.0 ? duration : 1.0) * fps + 0.5)) + int(gap * fps + 0.5);
     }
     const auto all = subtitleModel->getAllSubtitles();
     for (const auto &entry : all) {
