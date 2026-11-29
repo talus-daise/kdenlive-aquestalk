@@ -107,6 +107,12 @@ private:
     // Lip-sync: per-window mouth-open flags from the WAV amplitude envelope
     static QList<bool> wavMouthEnvelope(const QByteArray &wav, double windowSeconds);
     static constexpr double kMouthWindowSeconds = 0.09;
+    // Phonetic notation: lines containing notation markers are sent to the
+    // server with "raw": true (needs the patched aquestalk-server, which
+    // then skips its text conversion). Hiragana is normalised to katakana
+    // for raw lines, as the notation is katakana-based.
+    static bool containsNotation(const QString &text);
+    static QString toKatakana(const QString &text);
 
     QLineEdit *m_serverEdit{nullptr};
     QComboBox *m_voiceCombo{nullptr};

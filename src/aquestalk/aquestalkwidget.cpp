@@ -572,6 +572,38 @@ QString AquesTalkWidget::buildDisplayText(const QString &text)
     return display;
 }
 
+bool AquesTalkWidget::containsNotation(const QString &text)
+{
+    // Strong notation markers only, and the line must contain kana —
+    // an apostrophe in plain English prose must not trigger raw mode.
+    bool hasKana = false;
+    for (const QChar &ch : text) {
+        const ushort u = ch.unicode();
+        if ((u >= 0x3040 && u <= 0x30FF)) {
+            hasKana = true;
+            break;
+        }
+    }
+    if (!hasKana) {
+        return false;
+    }
+    return text.contains(QLatin1Char('\'')) || text.contains(QStringLiteral("゜")) || text.contains(QLatin1Char('_')) ||
+           text.contains(QStringLiteral("<NUM"), Qt::CaseInsensitive) || text.contains(QStringLiteral("<ALPHA"), Qt::CaseInsensitive);
+}
+
+QString AquesTalkWidget::toKatakana(const QString &text)
+{
+    QString result = text;
+    for (QChar &ch : result) {
+        const ushort u = ch.unicode();
+        // Hiragana block U+3041..U+309E maps onto katakana at +0x60
+        if (u >= 0x3041 && u <= 0x309E) {
+            ch = QChar(u + 0x60);
+        }
+    }
+    return result;
+}
+
 QList<bool> AquesTalkWidget::wavMouthEnvelope(const QByteArray &wav, double windowSeconds)
 {
     // Parse fmt/data chunks; peak amplitude per window; open when the peak
@@ -791,7 +823,15 @@ void AquesTalkWidget::sendNext()
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), QStringLiteral("tts-1"));
-    body.insert(QStringLiteral("input"), line.spokenText);
+    if (containsNotation(line.spokenText)) {
+        // Phonetic notation must reach the synthesis engine untouched:
+        // ask the (patched) server to skip its text conversion. Older
+        // servers ignore the unknown "raw" field and convert as before.
+        body.insert(QStringLiteral("input"), toKatakana(line.spokenText));
+        body.insert(QStringLiteral("raw"), true);
+    } else {
+        body.insert(QStringLiteral("input"), line.spokenText);
+    }
     body.insert(QStringLiteral("voice"), line.voice);
     body.insert(QStringLiteral("response_format"), QStringLiteral("wav"));
     body.insert(QStringLiteral("speed"), line.speed);

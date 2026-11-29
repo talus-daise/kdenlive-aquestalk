@@ -101,6 +101,15 @@ halfwidth `,`, devoicing `_` before a katakana syllable, nasal `゜`,
 and the reading tags `<NUM VAL=...>`, `<NUMK VAL=... COUNTER=...>`
 and `<ALPHA VAL=...>`. The spoken text is sent to the server as-is.
 
+Lines whose spoken text contains notation markers (`'`, `_`, `゜`,
+`<NUM...>` / `<ALPHA...>` tags) and kana are sent with `"raw": true`:
+a patched aquestalk-server (see its `raw` request field) then skips
+its internal text conversion and passes the notation directly to the
+synthesis engine — with the stock server the conversion would eat
+the notation (`'` even turns into a pause). Hiragana in raw lines is
+normalised to katakana before sending. Stock servers ignore the
+unknown field and behave as before.
+
 The subtitle/display text is derived with these rules:
 
 - A line with no phonetic notation is shown untouched (a literal `+`
@@ -110,8 +119,8 @@ The subtitle/display text is derived with these rules:
 - `'` is removed; `/` `;` `+` between kana (or next to a number) are
   removed; halfwidth `,` becomes `、`; `_` is removed; `゜` is kept.
 
-(Note: whether the notation survives depends on aquestalk-server's
-text conversion — please verify with the actual server.)
+(Note: notation only takes effect with the raw-capable patched
+server; with the stock server it is lost in conversion.)
 
 ## Standing images (tachie) and lip-sync
 
