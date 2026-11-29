@@ -143,6 +143,9 @@ private:
     QStringList m_lastBatchFiles;
     QStringList m_lastBatchImageBinIds;
     QString m_lastSrtPath;
+    QList<int> m_lastBatchSubtitleIds;
+    QStringList m_lastBatchTexts;
+    QList<int> m_generatedSubtitleIds;
     void cleanupPreviousBatch();
 
     QList<Line> m_queue;

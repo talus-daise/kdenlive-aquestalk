@@ -1232,13 +1232,50 @@ bool AquesTalkWidget::addSubtitlesToTrack(const QString &srtPath, int offsetFram
     // Same pattern as the speech-to-text dialog: import the SRT at the
     // placement position (offset in frames) as an external import.
     subtitleModel->importSubtitle(srtPath, offsetFrames, true);
+    // Remember the imported subtitle ids so the next generation's
+    // auto-cleanup can remove them again (imported subtitles are not
+    // bin clips, so the bin deletion does not cover them).
+    m_generatedSubtitleIds.clear();
+    const double fps = pCore->getCurrentFps();
+    int totalFrames = 0;
+    for (double duration : m_generatedDurations) {
+        totalFrames += qMax(1, int((duration > 0.0 ? duration : 1.0) * fps + 0.5));
+    }
+    const auto all = subtitleModel->getAllSubtitles();
+    for (const auto &entry : all) {
+        const int startFrame = entry.first.second.frames(fps);
+        if (startFrame >= offsetFrames && startFrame < offsetFrames + totalFrames && m_generatedTexts.contains(entry.second.text())) {
+            m_generatedSubtitleIds.append(entry.first.first);
+        }
+    }
     return true;
 }
 
 void AquesTalkWidget::cleanupPreviousBatch()
 {
-    if (m_lastBatchBinIds.isEmpty() && m_lastBatchImageBinIds.isEmpty() && m_lastBatchFiles.isEmpty()) {
+    if (m_lastBatchBinIds.isEmpty() && m_lastBatchImageBinIds.isEmpty() && m_lastBatchFiles.isEmpty() && m_lastBatchSubtitleIds.isEmpty()) {
         return;
+    }
+    // Remove the previous batch's imported subtitles (they live on the
+    // subtitle track, not in the bin). Verify id + text before deleting
+    // so a reused id in another project is never hit by mistake.
+    if (!m_lastBatchSubtitleIds.isEmpty()) {
+        TimelineWidget *timeline = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
+        auto subtitleModel = (timeline && timeline->model()) ? timeline->model()->getSubtitleModel() : nullptr;
+        if (subtitleModel) {
+            QMap<int, QString> currentById;
+            const auto all = subtitleModel->getAllSubtitles();
+            for (const auto &entry : all) {
+                currentById.insert(entry.first.first, entry.second.text());
+            }
+            for (int id : m_lastBatchSubtitleIds) {
+                if (currentById.contains(id) && m_lastBatchTexts.contains(currentById.value(id))) {
+                    subtitleModel->deleteSubtitle(id);
+                }
+            }
+        }
+        m_lastBatchSubtitleIds.clear();
+        m_lastBatchTexts.clear();
     }
     // Remove the clips from the bin (this also removes their timeline
     // instances, like a manual bin deletion). No confirmation: the user
@@ -1282,6 +1319,8 @@ void AquesTalkWidget::finishQueue(const QString &message)
         m_lastBatchBinIds = m_generatedBinIds;
         m_lastBatchFiles = m_generatedFiles;
         m_lastBatchImageBinIds = m_imageBinIds.values();
+        m_lastBatchSubtitleIds = m_generatedSubtitleIds;
+        m_lastBatchTexts = m_generatedTexts;
     }
     m_running = false;
     m_queue.clear();
